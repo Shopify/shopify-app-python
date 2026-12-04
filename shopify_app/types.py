@@ -8,7 +8,7 @@ All types use snake_case for field names following Python conventions.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Mapping, Optional, TypedDict, Union
 
 # =============================================================================
 # Configuration Types
@@ -36,13 +36,13 @@ class RequestInput(TypedDict):
 
     Attributes:
         method: HTTP method (e.g., "GET", "POST")
-        headers: HTTP headers as key-value pairs
+        headers: HTTP headers. Each value is a string, or a list of strings
         url: Full request URL
         body: Request body as string
     """
 
     method: str
-    headers: Dict[str, str]
+    headers: Mapping[str, Union[str, List[str]]]
     url: str
     body: str
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 from typing import Sequence
 
 from ..types import AppConfig, LogWithReq, RequestInput, Res, ResultForReq
@@ -19,11 +20,26 @@ from ..utils import redact_http_log
 from ..utils.compare import _constant_time_equals
 from ..utils.headers import _normalize_headers
 
+_JSON_WHITESPACE = " \t\n\r"
+
+
+def _is_json_object(body: str) -> bool:
+    """Whether the body, after leading JSON whitespace, is a JSON object."""
+    if not body.lstrip(_JSON_WHITESPACE).startswith("{"):
+        return False
+    try:
+        return isinstance(json.loads(body), dict)
+    except (ValueError, RecursionError):
+        return False
+
 
 def _first_header_value_and_name(
-    normalized_headers: dict[str, str], names: Sequence[str]
-) -> tuple[str, str]:
-    """Return (value, matched_key) for the first header in names that is present. Empty strings when none."""
+    normalized_headers: dict[str, object], names: Sequence[str]
+) -> tuple[object, str]:
+    """Return (value, matched_key) for the first header in names that is present. Empty strings when none.
+
+    The value is not a string when the header value is invalid (see _normalize_headers).
+    """
     for name in names:
         key = name.lower()
         if key in normalized_headers:
@@ -136,7 +152,7 @@ def _verify_body_hmac_in_header(
     )
 
     # Check for HMAC header first (most important for security)
-    if not received_hmac:
+    if received_hmac == "":
         return ResultForReq(
             ok=False,
             shop=None,
@@ -163,14 +179,17 @@ def _verify_body_hmac_in_header(
         ).digest()
         return base64.b64encode(digest).decode("utf-8")
 
-    # Try current secret first
-    calculated_hmac = calculate_hmac(client_secret)
-    hmac_valid = _constant_time_equals(received_hmac, calculated_hmac)
+    # An HMAC header with an invalid value is not a string, and matches no secret.
+    hmac_valid = False
+    if isinstance(received_hmac, str):
+        # Try current secret first
+        calculated_hmac = calculate_hmac(client_secret)
+        hmac_valid = _constant_time_equals(received_hmac, calculated_hmac)
 
-    # If current secret fails and old secret is provided, try old secret
-    if not hmac_valid and old_client_secret:
-        calculated_hmac_old = calculate_hmac(old_client_secret)
-        hmac_valid = _constant_time_equals(received_hmac, calculated_hmac_old)
+        # If current secret fails and old secret is provided, try old secret
+        if not hmac_valid and old_client_secret:
+            calculated_hmac_old = calculate_hmac(old_client_secret)
+            hmac_valid = _constant_time_equals(received_hmac, calculated_hmac_old)
 
     if not hmac_valid:
         return ResultForReq(
@@ -191,8 +210,32 @@ def _verify_body_hmac_in_header(
             ),
         )
 
+    # The shop header is not covered by the HMAC. Only a signed body that is a
+    # JSON object is verified.
+    if not _is_json_object(body):
+        return ResultForReq(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="invalid_body",
+                detail=(
+                    "Request body is not a JSON object. "
+                    "Respond 401 Unauthorized using the provided response."
+                ),
+                req=req,
+            ),
+            response=Res(
+                status=401,
+                body="Unauthorized",
+                headers={},
+            ),
+        )
+
     # Extract shop from header (first configured name present)
     shop_domain, _ = _first_header_value_and_name(normalized_headers, shop_header_names)
+    # A shop header with an invalid value is handled as missing
+    if not isinstance(shop_domain, str):
+        shop_domain = ""
     # Extract shop by removing .myshopify.com suffix
     shop = shop_domain.replace(".myshopify.com", "") if shop_domain else ""
 

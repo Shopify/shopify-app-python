@@ -247,10 +247,11 @@ def _generate_param_string(params: Dict[str, Any]) -> str:
     """
     Generate the param string for HMAC calculation.
 
-    Alphabetically sorts params and stringifies them according to Shopify's spec:
+    Stringifies and sorts params according to Shopify's spec:
     - Separate key & value using =
     - No separators between key-value pairs
     - Array values are comma-separated
+    - The complete key=value entries are sorted by their UTF-8 bytes
 
     Args:
         params (dict): Query parameters (without signature)
@@ -258,16 +259,18 @@ def _generate_param_string(params: Dict[str, Any]) -> str:
     Returns:
         str: Stringified params for HMAC calculation
     """
-    # Sort params alphabetically by key
-    sorted_params = sorted(params.items())
-
-    # Build param string
-    param_string = ""
-    for key, value in sorted_params:
+    # Build the entries first: a sort of the keys alone puts "a=1" before
+    # "a-b=2", but Shopify signs "a-b=2a=1"
+    entries: List[str] = []
+    for key, value in params.items():
         if isinstance(value, list):
             # Arrays are stringified as comma-separated values
-            param_string += f"{key}={','.join(value)}"
+            entries.append(f"{key}={','.join(value)}")
         else:
-            param_string += f"{key}={value}"
+            entries.append(f"{key}={value}")
 
-    return param_string
+    # Sort by UTF-8 bytes, as the contract says (the same as code point order
+    # for a Python str)
+    entries.sort(key=lambda entry: entry.encode("utf-8"))
+
+    return "".join(entries)
