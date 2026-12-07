@@ -86,8 +86,9 @@ def _verify_non_exchangeable_id_token(
     # Handle OPTIONS requests for CORS preflight
     if method == "OPTIONS":
         origin = normalized_headers.get("origin", "")
-        # If Origin is different from app URL, return CORS headers
-        if origin and origin != url:
+        # If Origin is different from app URL, return CORS headers.
+        # An Origin header with an invalid value is handled as missing.
+        if isinstance(origin, str) and origin and origin != url:
             return ResultWithNonExchangeableIdToken(
                 ok=True,
                 shop=None,
@@ -127,9 +128,10 @@ def _verify_non_exchangeable_id_token(
             ),
         )
 
-    # Extract the Bearer token
-    auth_header = normalized_headers.get("authorization", "")
-    if not auth_header.startswith("Bearer "):
+    # Extract the Bearer token. An Authorization header with an invalid value
+    # is not a string.
+    auth_header = normalized_headers["authorization"]
+    if not isinstance(auth_header, str) or not auth_header.startswith("Bearer "):
         return ResultWithNonExchangeableIdToken(
             ok=False,
             shop=None,

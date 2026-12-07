@@ -361,7 +361,7 @@ Common attributes (all verify functions):
 | Attribute | Description | Nullable |
 | --- | --- | --- |
 | `ok` | Boolean indicating if the request passed verification. Respond with the Response if `False` | No |
-| `shop` | The shop sub domain (e.g: `test-shop`, for `test-shop.myshopify.com`). `None` when verification fails. Already parsed correctly for the request type and verified. Always use this value. See [Getting the shop](#getting-the-shop). | Yes |
+| `shop` | The shop sub domain (e.g: `test-shop`, for `test-shop.myshopify.com`). `None` when verification fails. The package parses it according to the request type. Always use this value. See [Getting the shop](#getting-the-shop). | Yes |
 | `log` | LogWithReq with `code`, `detail`, and `req` attributes for debugging and monitoring. | No |
 | `response` | Res with `status`, `body`, and `headers` attributes. Return this when `ok` is `False`. Carries required security headers. Return it as-is. | No |
 
@@ -381,9 +381,11 @@ Attributes for App Proxy Requests (`verify_app_proxy_req`):
 
 ### Getting the shop
 
-**Do** use `shop` from the verify result. We securely parse it from the request, avoiding known attack vectors.
+**Do** use `shop` from the verify result. The package returns it only when the request passes verification.
 
-**Don't** read the shop from the request yourself (for example by decoding the ID token). That is fragile and skips that protection.
+**Don't** read the shop from the request yourself. For example, decoding the ID token without verifying it skips the package's checks.
+
+Webhook and Flow action verification require a JSON object. If you have webhook subscriptions that deliver XML, switch them to JSON before upgrading.
 
 ```python
 shop = result.shop  # e.g. "test-shop"
@@ -982,7 +984,7 @@ The package already handles these for you. Rebuilding them yourself is slower, a
 
 | Don't | Do instead | Why |
 | --- | --- | --- |
-| Parse the shop from the ID token or request | Use `result.shop` | It is already parsed correctly per request type and verified against spoofing. The shop decides which store's token is used. |
+| Parse the shop from the ID token or request | Use `result.shop` | The package parses it according to the request type. Use it to look up the store’s access token. |
 | Build your own token-refresh page | Use `app_home_patch_id_token` | It returns a complete, safe response. Custom pages that render request values are a common injection risk. |
 | Render App Home without the response headers | Copy `result.response.headers` onto your response | These are the required iframe-protection headers (for example CSP `frame-ancestors`). |
 | Craft your own response on a failed verify | Return `result.response` as-is | It has the correct status and the security headers already set. |

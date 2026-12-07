@@ -22,6 +22,7 @@ from ..types import (
 )
 from ..utils import redact_http_log
 from ..utils.headers import _normalize_headers
+from ._admin_issued_id_token import verify_admin_issued_id_token
 
 
 def _remove_query_param(query: str, param: str) -> str:
@@ -209,9 +210,10 @@ def verify_app_home_req(
     for key, value_list in query_dict.items():
         query_params[key] = value_list[0] if value_list else ""
 
-    # Check for Authorization header to determine request type
-    auth_header = normalized_headers.get("authorization", "")
-    has_authorization_header = bool(auth_header)
+    # A present Authorization header decides the request type, whatever its value.
+    # An empty or invalid value fails the Bearer check below.
+    has_authorization_header = "authorization" in normalized_headers
+    auth_header = normalized_headers.get("authorization")
 
     id_token = None
 
@@ -231,7 +233,7 @@ def verify_app_home_req(
 
         id_token = id_token_param
     else:
-        if not auth_header.startswith("Bearer "):
+        if not isinstance(auth_header, str) or not auth_header.startswith("Bearer "):
             return ResultWithExchangeableIdToken(
                 ok=False,
                 shop=None,
@@ -363,11 +365,42 @@ def verify_app_home_req(
             invalid_token_response=None,
         )
 
-    # Extract shop from dest claim (parse as URL and get hostname)
-    dest = payload.get("dest", "")
-    dest_parts = urlparse(dest)
-    shop_hostname = dest_parts.hostname if dest_parts.hostname else dest
-    shop = shop_hostname.replace(".myshopify.com", "")
+    # Verify the ID token was issued by the shop's admin
+    admin_issued = verify_admin_issued_id_token(payload)
+    if admin_issued is None:
+        # For document requests, redirect to the patch ID token page
+        if not has_authorization_header:
+            return _build_patch_id_token_redirect(
+                parsed_url,
+                path,
+                parsed_url.query,
+                app_home_patch_id_token_path,
+                request,
+            )
+
+        # For fetch requests, return 401 with retry header
+        return ResultWithExchangeableIdToken(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="invalid_id_token",
+                detail="ID token verification failed. Respond 401 Unauthorized using the provided response.",
+                req=req,
+            ),
+            response=Res(
+                status=401,
+                body="Unauthorized",
+                headers={
+                    "X-Shopify-Retry-Invalid-Session-Request": "1",
+                },
+            ),
+            user_id=None,
+            id_token=None,
+            invalid_token_response=None,
+        )
+
+    shop_hostname = admin_issued.host
+    shop = admin_issued.shop
 
     # Extract user_id from sub claim
     user_id = payload.get("sub")

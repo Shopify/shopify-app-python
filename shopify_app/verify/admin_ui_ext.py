@@ -19,6 +19,7 @@ from ..types import (
 )
 from ..utils import redact_http_log
 from ..utils.headers import _normalize_headers
+from ._admin_issued_id_token import verify_admin_issued_id_token
 
 
 def verify_admin_ui_ext_req(
@@ -94,8 +95,9 @@ def verify_admin_ui_ext_req(
     # Handle OPTIONS requests for CORS preflight
     if method == "OPTIONS":
         origin = normalized_headers.get("origin", "")
-        # If Origin is different from app URL, return CORS headers
-        if origin and origin != url:
+        # If Origin is different from app URL, return CORS headers.
+        # An Origin header with an invalid value is handled as missing.
+        if isinstance(origin, str) and origin and origin != url:
             return ResultWithExchangeableIdToken(
                 ok=True,
                 shop=None,
@@ -135,9 +137,10 @@ def verify_admin_ui_ext_req(
             invalid_token_response=None,
         )
 
-    # Extract the Bearer token
-    auth_header = normalized_headers.get("authorization", "")
-    if not auth_header.startswith("Bearer "):
+    # Extract the Bearer token. An Authorization header with an invalid value
+    # is not a string.
+    auth_header = normalized_headers["authorization"]
+    if not isinstance(auth_header, str) or not auth_header.startswith("Bearer "):
         return ResultWithExchangeableIdToken(
             ok=False,
             shop=None,
@@ -228,16 +231,33 @@ def verify_admin_ui_ext_req(
             invalid_token_response=None,
         )
 
-    # Extract shop from dest claim
-    dest = payload.get("dest", "")
-    shop = dest.replace("https://", "").replace(".myshopify.com", "") if dest else ""
+    # Verify the ID token was issued by the shop's admin
+    admin_issued = verify_admin_issued_id_token(payload)
+    if admin_issued is None:
+        return ResultWithExchangeableIdToken(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="invalid_id_token",
+                detail="ID token verification failed. Respond 401 Unauthorized using the provided response.",
+                req=req,
+            ),
+            response=Res(
+                status=401,
+                body="Unauthorized",
+                headers={"X-Shopify-Retry-Invalid-Session-Request": "1"},
+            ),
+            user_id=None,
+            id_token=None,
+            invalid_token_response=None,
+        )
 
     # Extract user_id from sub claim
     user_id = payload.get("sub")
 
     return ResultWithExchangeableIdToken(
         ok=True,
-        shop=shop,
+        shop=admin_issued.shop,
         log=LogWithReq(
             code="verified",
             detail="Admin UI Extension request verified. Proceed with business logic.",
