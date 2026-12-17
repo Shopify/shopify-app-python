@@ -6,11 +6,10 @@ This module provides functions to verify requests from Shopify App Home.
 
 from __future__ import annotations
 
-import re
-from urllib.parse import ParseResult, parse_qs, quote, urlparse
+from urllib.parse import ParseResult, parse_qs, quote, unquote_plus, urlparse
 
 import jwt
-from jwt.exceptions import PyJWTError
+from jwt.exceptions import InvalidTokenError, PyJWTError
 
 from ..types import (
     AppConfig,
@@ -23,26 +22,32 @@ from ..types import (
 from ..utils import redact_http_log
 from ..utils.headers import _normalize_headers
 from ._admin_issued_id_token import verify_admin_issued_id_token
+from ._id_token_format import is_compact_jws
 
 
-def _remove_query_param(query: str, param: str) -> str:
+def _remove_patch_id_token_params(query: str) -> str:
     """
-    Remove a query parameter from a raw query string.
+    Remove the id_token and shopify-reload parameters from a raw query string.
 
-    Operates on the raw query string with a regex rather than parsing into
-    native data structures. This avoids the destructive transformations that
-    parse_qs() applies (e.g. URL-decoding values) and preserves the original
-    encoding exactly.
+    Operates on the raw query string rather than parsing into native data
+    structures. This avoids the destructive transformations that parse_qs()
+    applies (e.g. URL-decoding values) and preserves the original encoding
+    exactly.
+
+    A pair is removed when its decoded name is one of the two, so a
+    percent-encoded name and a name with no "=" after it are removed too.
 
     Args:
         query: Raw query string without leading '?'
-        param: Parameter name to remove
 
     Returns:
-        Query string with the parameter removed
+        Query string with the parameters removed
     """
-    cleaned = re.sub(r"(?:^|&)" + re.escape(param) + r"=[^&]*", "", query)
-    return cleaned.lstrip("&")
+    return "&".join(
+        pair
+        for pair in query.split("&")
+        if unquote_plus(pair.split("=", 1)[0]) not in ("id_token", "shopify-reload")
+    )
 
 
 def _build_patch_id_token_redirect(
@@ -66,7 +71,7 @@ def _build_patch_id_token_redirect(
         ResultWithExchangeableIdToken: Redirect response with 302 status and Location header
     """
     req = redact_http_log(request)
-    clean_query = _remove_query_param(raw_query, "id_token")
+    clean_query = _remove_patch_id_token_params(raw_query)
     reload_path = path + ("?" + clean_query if clean_query else "")
 
     # Build patch id token URL with shopify-reload parameter
@@ -194,6 +199,22 @@ def verify_app_home_req(
         )
 
     client_secret = config.get("client_secret", "")
+    # ShopifyApp refuses an empty client secret. Refuse it here too: a request
+    # signed with an empty key must never verify.
+    if not isinstance(client_secret, str) or client_secret == "":
+        return ResultWithExchangeableIdToken(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="configuration_error",
+                detail="Expected client_secret to be a non-empty string",
+                req=req,
+            ),
+            response=Res(status=500, body="", headers={}),
+            user_id=None,
+            id_token=None,
+            invalid_token_response=None,
+        )
     old_client_secret = config.get("old_client_secret")
     client_id = config.get("client_id", "")
 
@@ -275,6 +296,7 @@ def verify_app_home_req(
         )
 
     payload = None
+    matched_secret = None
     verification_error = None
 
     secrets_to_try = []
@@ -284,6 +306,8 @@ def verify_app_home_req(
 
     for secret in secrets_to_try:
         try:
+            if not is_compact_jws(id_token):
+                raise InvalidTokenError("ID token is not a compact JWS")
             payload = jwt.decode(
                 id_token,
                 secret,
@@ -293,6 +317,7 @@ def verify_app_home_req(
                     "verify_aud": False,
                 },
             )
+            matched_secret = secret
             break
         except (PyJWTError, RecursionError) as e:
             verification_error = e
@@ -417,7 +442,7 @@ def verify_app_home_req(
     invalid_token_response = None
     if not has_authorization_header:
         # Document request - build patch ID token URL
-        clean_query = _remove_query_param(parsed_url.query, "id_token")
+        clean_query = _remove_patch_id_token_params(parsed_url.query)
         reload_path = path + ("?" + clean_query if clean_query else "")
 
         shopify_reload = f"shopify-reload={quote(reload_path, safe='')}"
@@ -456,6 +481,11 @@ def verify_app_home_req(
             code="verified",
             detail=log_detail,
             req=req,
+            secret_used=(
+                "client_secret"
+                if matched_secret == client_secret
+                else "old_client_secret"
+            ),
         ),
         response=Res(
             status=200,

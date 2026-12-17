@@ -232,6 +232,8 @@ shopify = ShopifyApp(
 
 **Do** set `old_client_secret` while rotating a secret, then remove it once the rotation is complete.
 
+**Do** check `result.log.secret_used` on verified requests to know when the rotation is complete. It is `"old_client_secret"` when a request matched the old secret. Once no request reports it, remove `old_client_secret`.
+
 **Don't** roll a secret without it. If you swap the secret in one step, in-flight requests signed with the previous secret will fail verification.
 
 ### Converting a request
@@ -291,6 +293,7 @@ Your app must convert the package's concept of a Response to the framework's con
 - `code`: A short string describing the situation
 - `detail`: Copy describing the state of the request and what you should do next.
 - `req`: The Req that was passed to the function.
+- `secret_used`: On a verified request, the secret that matched: `"client_secret"` or `"old_client_secret"`. `None` otherwise.
 
 We recommend logging this information to help you debug.
 
@@ -362,7 +365,7 @@ Common attributes (all verify functions):
 | --- | --- | --- |
 | `ok` | Boolean indicating if the request passed verification. Respond with the Response if `False` | No |
 | `shop` | The shop sub domain (e.g: `test-shop`, for `test-shop.myshopify.com`). `None` when verification fails. The package parses it according to the request type. Always use this value. See [Getting the shop](#getting-the-shop). | Yes |
-| `log` | LogWithReq with `code`, `detail`, and `req` attributes for debugging and monitoring. | No |
+| `log` | LogWithReq with `code`, `detail`, `req`, and `secret_used` attributes for debugging and monitoring. | No |
 | `response` | Res with `status`, `body`, and `headers` attributes. Return this when `ok` is `False`. Carries required security headers. Return it as-is. | No |
 
 Attributes for Exchangeable ID Token Requests (`verify_app_home_req`, `verify_admin_ui_ext_req`, `verify_pos_ui_ext_req`):
@@ -573,6 +576,12 @@ POS UI extensions do not need the app home patch id token route. They do not nee
 ### Navigating inside and outside the App Home iframe
 
 App Home renders inside a cross-origin iframe. Because of this, ordinary links and redirects need care: the iframe cannot rely on cookies, and every authenticated request needs a session token. Use the helpers below rather than building redirects by hand.
+
+The redirect helpers, `app_home_parent_redirect` and `app_home_redirect`, do not verify the request. In their result, `ok` is `True` when the redirect response was built, and `shop` is the value you passed in. Neither one tells you who sent the request.
+
+**Do** call `verify_app_home_req` first, and pass `shop` from its result to the redirect helper.
+
+**Don't** pass a shop that you read from the URL or the request body, and don't use the redirect helper's `ok` or `shop` to decide which shop a request is for.
 
 #### Redirecting outside the App Home iframe
 

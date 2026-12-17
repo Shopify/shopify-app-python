@@ -29,12 +29,19 @@ def _normalize_headers(headers: Mapping[str, object]) -> Dict[str, object]:
     """
     values_by_name: Dict[str, List[object]] = {}
     for name, value in headers.items():
-        values_by_name.setdefault(name.lower(), []).append(value)
+        values_by_name.setdefault(_header_name(name), []).append(value)
 
     return {
         name: _single_value(values[0]) if len(values) == 1 else values
         for name, values in values_by_name.items()
     }
+
+
+def _header_name(name: object) -> str:
+    """Return a header name as lower-case text. A framework can give it as bytes."""
+    if isinstance(name, (bytes, bytearray)):
+        return name.decode("latin-1").lower()
+    return str(name).lower()
 
 
 def _single_value(value: object) -> object:

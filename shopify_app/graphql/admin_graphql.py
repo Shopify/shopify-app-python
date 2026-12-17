@@ -9,13 +9,19 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import httpx
 
 from shopify_app.types import AppConfig, GQLResult, HttpLog, Log, RequestInput, Res
-from shopify_app.utils import _get_user_agent, _to_res, redact_http_log
+from shopify_app.utils import (
+    _get_user_agent,
+    _to_res,
+    redact_http_log,
+    redact_http_response_headers,
+)
 
 from ..utils.http_client import AsyncHTTPClientContext, HTTPClientContext
 from ..utils.shop import _is_valid_shop_name
@@ -101,10 +107,12 @@ def admin_graphql_request(
     with context_manager as client:
         while attempt <= max_retries:
             try:
+                # Redirects can forward X-Shopify-Access-Token and the POST body.
                 response = client.post(
                     endpoint,
                     headers=request_headers,
                     json=request_body,
+                    follow_redirects=False,
                 )
 
                 status_code = response.status_code
@@ -113,6 +121,11 @@ def admin_graphql_request(
 
                 res = Res(
                     status=status_code, body=response_body, headers=response_headers
+                )
+                res_log = Res(
+                    status=status_code,
+                    body=response_body,
+                    headers=redact_http_response_headers(response_headers),
                 )
 
                 # Handle 200 success (but check for GraphQL errors)
@@ -129,7 +142,7 @@ def admin_graphql_request(
                                 code="graphql_errors",
                                 detail="GraphQL request returned errors",
                                 req=req,
-                                res=res,
+                                res=res_log,
                             )
                         )
                         return GQLResult(
@@ -151,7 +164,7 @@ def admin_graphql_request(
                             code="success",
                             detail="GraphQL request successful. Proceed with business logic.",
                             req=req,
-                            res=res,
+                            res=res_log,
                         )
                     )
                     return GQLResult(
@@ -169,11 +182,17 @@ def admin_graphql_request(
 
                 # Handle 401 unauthorized
                 if status_code == 401:
-                    return _handle_401_response(invalid_token_response, req, res)
+                    return _handle_401_response(invalid_token_response, req, res_log)
 
                 # Handle 429 rate limit with retry helper
                 should_retry, should_return, return_value = _handle_429_retry_sync(
-                    status_code, attempt, max_retries, response_headers, logs, req, res
+                    status_code,
+                    attempt,
+                    max_retries,
+                    response_headers,
+                    logs,
+                    req,
+                    res_log,
                 )
                 if should_return:
                     if return_value is None:
@@ -187,7 +206,7 @@ def admin_graphql_request(
 
                 # Handle 5xx errors with retry helper
                 should_retry, should_return, return_value = _handle_5xx_retry_sync(
-                    status_code, attempt, max_retries, logs, req, res
+                    status_code, attempt, max_retries, logs, req, res_log
                 )
                 if should_return:
                     if return_value is None:
@@ -213,7 +232,7 @@ def admin_graphql_request(
                                 code="http_error_400",
                                 detail="GraphQL query syntax is invalid. Do not retry.",
                                 req=req,
-                                res=res,
+                                res=res_log,
                             )
                         ],
                         response=res,
@@ -234,7 +253,7 @@ def admin_graphql_request(
                                 code="http_error_403",
                                 detail="Access token lacks required permissions. Do not retry.",
                                 req=req,
-                                res=res,
+                                res=res_log,
                             )
                         ],
                         response=res,
@@ -255,7 +274,7 @@ def admin_graphql_request(
                             code=f"http_error_{status_code}",
                             detail=f"HTTP error {status_code}",
                             req=req,
-                            res=res,
+                            res=res_log,
                         )
                     ],
                     response=res,
@@ -288,6 +307,10 @@ def admin_graphql_request(
 
     # Should never reach here due to while loop logic
     raise AssertionError("unreachable: while loop should always return")
+
+
+# Four digits, a hyphen, and two digits (e.g. "2025-01"), or "unstable"
+_API_VERSION_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}|unstable")
 
 
 def _validate_graphql_params(
@@ -359,6 +382,27 @@ def _validate_graphql_params(
                 ok=False,
                 shop=None,
                 log=Log(code="missing_api_version", detail="API version is required"),
+                response=Res(status=400, body="", headers={}),
+                data=None,
+                extensions=None,
+                http_logs=[],
+            ),
+        )
+
+    # The API version goes into the request URL, so a value passed in its
+    # place, such as an access token, must not be sent or logged.
+    if not isinstance(api_version, str) or not _API_VERSION_PATTERN.fullmatch(
+        api_version
+    ):
+        return (
+            False,
+            GQLResult(
+                ok=False,
+                shop=None,
+                log=Log(
+                    code="invalid_api_version",
+                    detail="Expected API version to be like '2025-01', or 'unstable'",
+                ),
                 response=Res(status=400, body="", headers={}),
                 data=None,
                 extensions=None,
@@ -715,10 +759,12 @@ async def admin_graphql_request_async(
     async with AsyncHTTPClientContext(http_client) as client:
         while attempt <= max_retries:
             try:
+                # Redirects can forward X-Shopify-Access-Token and the POST body.
                 response = await client.post(
                     endpoint,
                     headers=request_headers,
                     json=request_body,
+                    follow_redirects=False,
                 )
 
                 status_code = response.status_code
@@ -727,6 +773,11 @@ async def admin_graphql_request_async(
 
                 res = Res(
                     status=status_code, body=response_body, headers=response_headers
+                )
+                res_log = Res(
+                    status=status_code,
+                    body=response_body,
+                    headers=redact_http_response_headers(response_headers),
                 )
 
                 # Handle 200 success (but check for GraphQL errors)
@@ -743,7 +794,7 @@ async def admin_graphql_request_async(
                                 code="graphql_errors",
                                 detail="GraphQL request returned errors",
                                 req=req,
-                                res=res,
+                                res=res_log,
                             )
                         )
                         return GQLResult(
@@ -765,7 +816,7 @@ async def admin_graphql_request_async(
                             code="success",
                             detail="GraphQL request successful. Proceed with business logic.",
                             req=req,
-                            res=res,
+                            res=res_log,
                         )
                     )
                     return GQLResult(
@@ -783,7 +834,7 @@ async def admin_graphql_request_async(
 
                 # Handle 401 unauthorized
                 if status_code == 401:
-                    return _handle_401_response(invalid_token_response, req, res)
+                    return _handle_401_response(invalid_token_response, req, res_log)
 
                 # Handle 429 rate limit with retry helper
                 should_retry, should_return, return_value = (
@@ -794,7 +845,7 @@ async def admin_graphql_request_async(
                         response_headers,
                         logs,
                         req,
-                        res,
+                        res_log,
                     )
                 )
                 if should_return:
@@ -810,7 +861,7 @@ async def admin_graphql_request_async(
                 # Handle 5xx errors with retry helper
                 should_retry, should_return, return_value = (
                     await _handle_5xx_retry_async(
-                        status_code, attempt, max_retries, logs, req, res
+                        status_code, attempt, max_retries, logs, req, res_log
                     )
                 )
                 if should_return:
@@ -837,7 +888,7 @@ async def admin_graphql_request_async(
                                 code="http_error_400",
                                 detail="GraphQL query syntax is invalid. Do not retry.",
                                 req=req,
-                                res=res,
+                                res=res_log,
                             )
                         ],
                         response=res,
@@ -858,7 +909,7 @@ async def admin_graphql_request_async(
                                 code="http_error_403",
                                 detail="Access token lacks required permissions. Do not retry.",
                                 req=req,
-                                res=res,
+                                res=res_log,
                             )
                         ],
                         response=res,
@@ -879,7 +930,7 @@ async def admin_graphql_request_async(
                             code=f"http_error_{status_code}",
                             detail=f"HTTP error {status_code}",
                             req=req,
-                            res=res,
+                            res=res_log,
                         )
                     ],
                     response=res,

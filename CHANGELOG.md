@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0]
+
+### Minor Changes
+
+- The `log` of every `verify_*` result now has a `secret_used` attribute. On a verified request it is `"client_secret"` or `"old_client_secret"`, whichever secret matched, and `None` otherwise. Use it to see when requests stop using `old_client_secret` during a secret rotation.
+
+### Patch Changes
+
+Harden request validation:
+
+- `verify_checkout_ui_ext_req` and `verify_customer_account_ui_ext_req` now return a 401 `invalid_id_token` response for session tokens from other surfaces.
+- `verify_webhook_req` and `verify_flow_action_req` now return the 401 `invalid_body` response when the body has whitespace before the opening `{`.
+- `verify_app_home_req`, `verify_admin_ui_ext_req`, `verify_pos_ui_ext_req`, `verify_checkout_ui_ext_req`, and `verify_customer_account_ui_ext_req` are now stricter when validating ID tokens.
+- `verify_admin_ui_ext_req`, `verify_pos_ui_ext_req`, `verify_checkout_ui_ext_req`, and `verify_customer_account_ui_ext_req` now return `ok=False` for a CORS preflight (`OPTIONS`) request, because the intent is that your app should send back the response returned with the result.
+- The patch ID token redirect of `verify_app_home_req` now leaves out a `shopify-reload` param that came with the request, and an `id_token` or `shopify-reload` param that has no `=` after its name.
+- `app_home_patch_id_token` now returns a 400 response when `shopify-reload` is not a safe root-relative path (matching `app_home_redirect`), or when the `shop` or `shopify-reload` params are not safe.
+- `verify_app_proxy_req` now returns a 401 response when `timestamp` is not a timestamp and when a request's query parameters have more than one place where `logged_in_customer_id=`, `path_prefix=`, `shop=`, and `timestamp=` could start. It also returns a 401 response when `shop` is not a valid shop domain, or when `logged_in_customer_id` is not empty or all digits. A parameter of your own whose name ends in one of those names is accepted unless it sorts where it could be read as that parameter: `customer_timestamp=1` is accepted, and `start_timestamp=1`, which sorts between `shop` and `timestamp`, is not. A `shop=` counts only when a shop domain follows it, so `q=workshop=woodworking` is accepted. If your storefront sends a parameter that is rejected through the App Proxy, rename it.
+- Each `verify_*` check now returns a 500 `configuration_error` response when the client secret is empty. `ShopifyApp` already refuses an empty client secret, so this affects only code that calls the module-level functions directly.
+
+Improve redaction:
+
+- The requests in `log` and `http_logs` now redact credentials in nested JSON, form-encoded, and `bytes` bodies, sensitive URL params whose names are percent-encoded, and headers that could contain sensitive values. They now replace a JSON body that can't be parsed and may name a credential, such as one that is cut short, with `[REDACTED]`, as do the responses in `http_logs`. They redact sensitive headers passed as a mapping that is not a `dict` (such as Django or Starlette headers), and sensitive headers whose names are `bytes`. A request whose body is nested too deeply, or has a number with more than 4,300 digits, now gets a response instead of raising `RecursionError` or `ValueError`. They also redact sensitive URL params in the URL of a `Referer` header.
+- `verify_app_home_req` removes sensitive URL params from its patch ID token redirect.
+- Printing an access token or ID token object, or a result that holds one, no longer shows the access token, refresh token, or ID token. Read the `token` and `refresh_token` attributes to get the values.
+
+Misc changes:
+
+- `admin_graphql_request` and `admin_graphql_request_async` now return a 400 `invalid_api_version` response, and send no request, unless `api_version` is four digits, a hyphen, and two digits (e.g., `2025-01`), or `unstable`.
+- `app_home_redirect` and `app_home_parent_redirect` now return a 400 `invalid_shop` response when `shop` is not a valid shop name. Pass the shop value directly from `verify_app_home_req()`.
+- `exchange_using_token_exchange`, `refresh_token_exchanged_access_token`, `admin_graphql_request`, and their async variants no longer follow HTTP redirects. Unsuccessful token-exchange and refresh responses whose bodies are non-object JSON now return the documented error result instead of raising `AttributeError`.
+- A request header whose name is `bytes` is now read like any other header, and a header name that isn't text no longer raises `AttributeError`.
+
 ## [1.1.1]
 
 - Strengthen request verification for App Home, Admin and POS UI extensions, webhooks, and Flow actions.

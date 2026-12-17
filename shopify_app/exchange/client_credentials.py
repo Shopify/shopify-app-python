@@ -21,7 +21,12 @@ from ..types import (
     RequestInput,
     Res,
 )
-from ..utils import _get_user_agent, redact_http_log, redact_http_response_body
+from ..utils import (
+    _get_user_agent,
+    redact_http_log,
+    redact_http_response_body,
+    redact_http_response_headers,
+)
 from ..utils.http_client import AsyncHTTPClientContext, HTTPClientContext
 from ._response_builders import build_network_error_response
 from ._validation import validate_shop
@@ -106,7 +111,7 @@ def exchange_using_client_credentials(
             res_obj = Res(
                 status=status_code,
                 body=redact_http_response_body(response_body),
-                headers=response_headers,
+                headers=redact_http_response_headers(response_headers),
             )
 
             # Handle 200 success
@@ -431,7 +436,7 @@ async def exchange_using_client_credentials_async(
             res_obj = Res(
                 status=status_code,
                 body=redact_http_response_body(response_body),
-                headers=response_headers,
+                headers=redact_http_response_headers(response_headers),
             )
 
             # Handle 200 success

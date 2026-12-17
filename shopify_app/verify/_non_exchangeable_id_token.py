@@ -9,7 +9,7 @@ where a non-exchangeable ID token is provided in the Authorization header.
 from __future__ import annotations
 
 import jwt
-from jwt.exceptions import PyJWTError
+from jwt.exceptions import InvalidTokenError, PyJWTError
 
 from ..types import (
     AppConfig,
@@ -21,6 +21,7 @@ from ..types import (
 )
 from ..utils import redact_http_log
 from ..utils.headers import _normalize_headers
+from ._id_token_format import is_compact_jws
 
 
 def _verify_non_exchangeable_id_token(
@@ -77,6 +78,20 @@ def _verify_non_exchangeable_id_token(
     url = request.get("url", "")
 
     client_secret = config.get("client_secret", "")
+    # ShopifyApp refuses an empty client secret. Refuse it here too: a request
+    # signed with an empty key must never verify.
+    if not isinstance(client_secret, str) or client_secret == "":
+        return ResultWithNonExchangeableIdToken(
+            ok=False,
+            shop=None,
+            id_token=None,
+            log=LogWithReq(
+                code="configuration_error",
+                detail="Expected client_secret to be a non-empty string",
+                req=req,
+            ),
+            response=Res(status=500, body="", headers={}),
+        )
     old_client_secret = config.get("old_client_secret")
     client_id = config.get("client_id", "")
 
@@ -90,7 +105,8 @@ def _verify_non_exchangeable_id_token(
         # An Origin header with an invalid value is handled as missing.
         if isinstance(origin, str) and origin and origin != url:
             return ResultWithNonExchangeableIdToken(
-                ok=True,
+                # A preflight carries no ID token, so it is not a verified request
+                ok=False,
                 shop=None,
                 id_token=None,
                 log=LogWithReq(
@@ -152,6 +168,7 @@ def _verify_non_exchangeable_id_token(
 
     # Try to verify with old secret first (if provided), then new secret
     payload = None
+    matched_secret = None
     verification_error = None
 
     secrets_to_try = []
@@ -161,6 +178,8 @@ def _verify_non_exchangeable_id_token(
 
     for secret in secrets_to_try:
         try:
+            if not is_compact_jws(id_token):
+                raise InvalidTokenError("ID token is not a compact JWS")
             payload = jwt.decode(
                 id_token,
                 secret,
@@ -170,6 +189,7 @@ def _verify_non_exchangeable_id_token(
                     "verify_aud": False,  # We'll verify manually below
                 },
             )
+            matched_secret = secret
             break  # Successfully decoded
         except (PyJWTError, RecursionError) as e:
             verification_error = e
@@ -219,6 +239,27 @@ def _verify_non_exchangeable_id_token(
             ),
         )
 
+    # The shop's admin issues the ID tokens for App Home, Admin UI Extension and
+    # POS UI Extension requests, with the same client secret and aud. Their sub
+    # claim is a staff user, not a customer.
+    issuer = payload.get("iss")
+    if isinstance(issuer, str) and issuer.endswith("/admin"):
+        return ResultWithNonExchangeableIdToken(
+            ok=False,
+            shop=None,
+            id_token=None,
+            log=LogWithReq(
+                code="invalid_id_token",
+                detail="ID token verification failed. Respond 401 Unauthorized using the provided response.",
+                req=req,
+            ),
+            response=Res(
+                status=401,
+                body="Unauthorized",
+                headers={},
+            ),
+        )
+
     # Extract shop from dest claim
     dest = payload.get("dest", "")
     shop = dest.replace("https://", "").replace(".myshopify.com", "") if dest else ""
@@ -235,6 +276,11 @@ def _verify_non_exchangeable_id_token(
             code="verified",
             detail=f"{request_type} request verified. Proceed with business logic.",
             req=req,
+            secret_used=(
+                "client_secret"
+                if matched_secret == client_secret
+                else "old_client_secret"
+            ),
         ),
         response=Res(
             status=200,

@@ -22,7 +22,12 @@ from ..types import (
     TokenExchangeResult,
     User,
 )
-from ..utils import _get_attr, _get_user_agent, redact_http_log
+from ..utils import (
+    _get_attr,
+    _get_user_agent,
+    redact_http_log,
+    redact_http_response_headers,
+)
 from ..utils.http_client import AsyncHTTPClientContext, HTTPClientContext
 from ._response_builders import build_network_error_response
 from ._validation import validate_client_id, validate_shop
@@ -109,17 +114,23 @@ def refresh_access_token(
     with HTTPClientContext(http_client) as client:
         while attempt <= max_retries:
             try:
+                # Redirects can forward credentials in the POST body.
                 http_response = client.post(
                     token_endpoint,
                     headers=request_headers,
                     json=request_body,
+                    follow_redirects=False,
                 )
 
                 status_code = http_response.status_code
                 response_headers = dict(http_response.headers)
 
                 # Build response object for logging
-                res_log = Res(status=status_code, body="", headers=response_headers)
+                res_log = Res(
+                    status=status_code,
+                    body="",
+                    headers=redact_http_response_headers(response_headers),
+                )
 
                 # Handle 200 success
                 if status_code == 200:
@@ -176,6 +187,8 @@ def refresh_access_token(
                 try:
                     response_data = http_response.json()
                 except Exception:
+                    response_data = {}
+                if not isinstance(response_data, dict):
                     response_data = {}
 
                 return _handle_error_response(
@@ -417,7 +430,8 @@ def _handle_error_response(
     res_log: Res,
 ) -> TokenExchangeResult:
     """Handle error responses from token refresh."""
-    error = response_data.get("error", "unknown_error")
+    raw_error = response_data.get("error")
+    error = raw_error if isinstance(raw_error, str) else "unknown_error"
 
     # Handle invalid_grant
     if error == "invalid_grant":
@@ -569,17 +583,23 @@ async def refresh_access_token_async(
     async with AsyncHTTPClientContext(http_client) as client:
         while attempt <= max_retries:
             try:
+                # Redirects can forward credentials in the POST body.
                 http_response = await client.post(
                     token_endpoint,
                     headers=request_headers,
                     json=request_body,
+                    follow_redirects=False,
                 )
 
                 status_code = http_response.status_code
                 response_headers = dict(http_response.headers)
 
                 # Build response object for logging
-                res_log = Res(status=status_code, body="", headers=response_headers)
+                res_log = Res(
+                    status=status_code,
+                    body="",
+                    headers=redact_http_response_headers(response_headers),
+                )
 
                 # Handle 200 success
                 if status_code == 200:
@@ -636,6 +656,8 @@ async def refresh_access_token_async(
                 try:
                     response_data = http_response.json()
                 except Exception:
+                    response_data = {}
+                if not isinstance(response_data, dict):
                     response_data = {}
 
                 return _handle_error_response(

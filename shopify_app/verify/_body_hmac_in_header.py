@@ -13,19 +13,21 @@ import base64
 import hashlib
 import hmac
 import json
-from typing import Sequence
+from typing import Literal, Sequence
 
 from ..types import AppConfig, LogWithReq, RequestInput, Res, ResultForReq
 from ..utils import redact_http_log
 from ..utils.compare import _constant_time_equals
 from ..utils.headers import _normalize_headers
 
-_JSON_WHITESPACE = " \t\n\r"
-
 
 def _is_json_object(body: str) -> bool:
-    """Whether the body, after leading JSON whitespace, is a JSON object."""
-    if not body.lstrip(_JSON_WHITESPACE).startswith("{"):
+    """Whether the body is a JSON object that starts with "{".
+
+    Shopify sends these bodies as a JSON object with nothing before the "{".
+    The other strings that the client secret signs do not start with "{".
+    """
+    if not body.startswith("{"):
         return False
     try:
         return isinstance(json.loads(body), dict)
@@ -121,6 +123,19 @@ def _verify_body_hmac_in_header(
         )
 
     client_secret = config.get("client_secret", "")
+    # ShopifyApp refuses an empty client secret. Refuse it here too: a request
+    # signed with an empty key must never verify.
+    if not isinstance(client_secret, str) or client_secret == "":
+        return ResultForReq(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="configuration_error",
+                detail="Expected client_secret to be a non-empty string",
+                req=req,
+            ),
+            response=Res(status=500, body="", headers={}),
+        )
     old_client_secret = config.get("old_client_secret")
 
     # Request method validation
@@ -181,6 +196,7 @@ def _verify_body_hmac_in_header(
 
     # An HMAC header with an invalid value is not a string, and matches no secret.
     hmac_valid = False
+    secret_used: Literal["client_secret", "old_client_secret"] = "client_secret"
     if isinstance(received_hmac, str):
         # Try current secret first
         calculated_hmac = calculate_hmac(client_secret)
@@ -190,6 +206,7 @@ def _verify_body_hmac_in_header(
         if not hmac_valid and old_client_secret:
             calculated_hmac_old = calculate_hmac(old_client_secret)
             hmac_valid = _constant_time_equals(received_hmac, calculated_hmac_old)
+            secret_used = "old_client_secret"
 
     if not hmac_valid:
         return ResultForReq(
@@ -249,6 +266,7 @@ def _verify_body_hmac_in_header(
                 "Respond 200 OK using the provided response."
             ),
             req=req,
+            secret_used=secret_used,
         ),
         response=Res(
             status=200,

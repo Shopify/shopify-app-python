@@ -7,7 +7,7 @@ All types use snake_case for field names following Python conventions.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Mapping, Optional, TypedDict, Union
 
 # =============================================================================
@@ -87,11 +87,14 @@ class LogWithReq:
         code: A unique log code (e.g., "missing_id_token")
         detail: A short description of the state and what to do with the response
         req: Full request object for debugging
+        secret_used: The secret that matched a verified request: "client_secret"
+            or "old_client_secret". None in every other result.
     """
 
     code: str
     detail: str
     req: "RequestInput"
+    secret_used: Optional[Literal["client_secret", "old_client_secret"]] = None
 
 
 @dataclass(frozen=True)
@@ -133,7 +136,8 @@ class IdTokenDetails:
     """
 
     exchangeable: bool
-    token: str
+    # Left out of repr(), so printing the object does not show the ID token
+    token: str = field(repr=False)
     claims: Dict[str, Any]
 
 
@@ -182,11 +186,12 @@ class TokenExchangeAccessToken:
     """
 
     shop: str
-    token: str
+    # The tokens are left out of repr(), so printing the object does not show them
+    token: str = field(repr=False)
     expires: Optional[str]
     scope: str
     access_mode: Literal["online", "offline"]
-    refresh_token: Optional[str]
+    refresh_token: Optional[str] = field(repr=False)
     refresh_token_expires: Optional[str]
     user: Optional[User]
 
@@ -206,7 +211,8 @@ class ClientCredentialsAccessToken:
     """
 
     shop: str
-    token: str
+    # Left out of repr(), so printing the object does not show the access token
+    token: str = field(repr=False)
     expires: Optional[str]
     scope: str
     access_mode: Literal["offline"]
