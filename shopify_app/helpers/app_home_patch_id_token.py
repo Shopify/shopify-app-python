@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from ..types import AppConfig, LogWithReq, RequestInput, Res, ResultForReq
 from ..utils import redact_http_log
 from ..utils.shop import _is_valid_shop_domain
+from .app_home_redirect import _is_valid_relative_url
 
 
 def app_home_patch_id_token(request: RequestInput, config: AppConfig) -> ResultForReq:
@@ -60,14 +61,22 @@ def app_home_patch_id_token(request: RequestInput, config: AppConfig) -> ResultF
         )
 
     parsed_url = urlparse(url)
-    query_params = parse_qs(parsed_url.query)
+    query_params = parse_qs(parsed_url.query, keep_blank_values=True)
 
-    # parse_qs returns lists, so get first value if present
     shop_list = query_params.get("shop", [])
-    shop = shop_list[0] if shop_list else ""
+    if len(shop_list) > 1:
+        return ResultForReq(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="invalid_shop",
+                detail="Shop parameter in request URL query string must appear only once. Respond 400 Bad Request using the provided response.",
+                req=req,
+            ),
+            response=Res(status=400, body="Bad Request", headers={}),
+        )
 
-    shopify_reload_list = query_params.get("shopify-reload", [])
-    shopify_reload = shopify_reload_list[0] if shopify_reload_list else ""
+    shop = shop_list[0] if shop_list else ""
 
     # Check for missing shop
     if not shop:
@@ -94,6 +103,21 @@ def app_home_patch_id_token(request: RequestInput, config: AppConfig) -> ResultF
             response=Res(status=400, body="Bad Request", headers={}),
         )
 
+    shopify_reload_list = query_params.get("shopify-reload", [])
+    if len(shopify_reload_list) > 1:
+        return ResultForReq(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="invalid_shopify_reload",
+                detail="shopify-reload parameter in request URL query string must appear only once. Respond 400 Bad Request using the provided response.",
+                req=req,
+            ),
+            response=Res(status=400, body="Bad Request", headers={}),
+        )
+
+    shopify_reload = shopify_reload_list[0] if shopify_reload_list else ""
+
     # Check for missing shopify-reload
     if not shopify_reload:
         return ResultForReq(
@@ -102,6 +126,18 @@ def app_home_patch_id_token(request: RequestInput, config: AppConfig) -> ResultF
             log=LogWithReq(
                 code="missing_shopify_reload",
                 detail="shopify-reload parameter is required in request URL query string but was not provided. Respond 400 Bad Request using the provided response.",
+                req=req,
+            ),
+            response=Res(status=400, body="Bad Request", headers={}),
+        )
+
+    if not _is_valid_relative_url(shopify_reload):
+        return ResultForReq(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="invalid_shopify_reload",
+                detail="shopify-reload parameter in request URL query string is not a safe root-relative path. Respond 400 Bad Request using the provided response.",
                 req=req,
             ),
             response=Res(status=400, body="Bad Request", headers={}),

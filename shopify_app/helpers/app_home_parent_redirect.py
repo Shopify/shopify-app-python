@@ -14,6 +14,7 @@ from ..types import AppConfig, LogWithReq, RequestInput, Res, ResultForReq
 from ..utils import redact_http_log
 from ..utils.encoding import _json_encode_for_js
 from ..utils.headers import _normalize_headers
+from ..utils.shop import _is_valid_shop_name
 
 # Restricted params that should be stripped from Shopify domain redirects
 RESTRICTED_PARAMS = frozenset(
@@ -55,7 +56,6 @@ def app_home_parent_redirect(
         ResultForReq: Result with ok, shop, log, and response
     """
     client_id = config.get("client_id", "")
-    shop_domain = f"{shop}.myshopify.com"
 
     req = redact_http_log(request)
     # Validate request object
@@ -84,6 +84,21 @@ def app_home_parent_redirect(
             ),
             response=Res(status=500, body="", headers={}),
         )
+
+    # Validate shop is a valid shop name before building headers or returning it
+    if not _is_valid_shop_name(shop):
+        return ResultForReq(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="invalid_shop",
+                detail="Shop was not a valid shop name (e.g., 'shop-name'). Respond 400 Bad Request using the provided response.",
+                req=req,
+            ),
+            response=Res(status=400, body="Bad Request", headers={}),
+        )
+
+    shop_domain = f"{shop}.myshopify.com"
 
     # Default target to _top
     if target is None:

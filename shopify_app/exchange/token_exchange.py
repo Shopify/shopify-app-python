@@ -31,6 +31,7 @@ from ..utils import (
     _to_res,
     redact_http_log,
     redact_http_response_body,
+    redact_http_response_headers,
 )
 from ..utils.http_client import AsyncHTTPClientContext, HTTPClientContext
 from ..utils.shop import _is_valid_shop_domain
@@ -132,10 +133,12 @@ def token_exchange(
     with HTTPClientContext(http_client) as client:
         while attempt <= max_retries:
             try:
+                # Redirects can forward credentials in the POST body.
                 response = client.post(
                     token_endpoint,
                     headers=request_headers,
                     json=request_body,
+                    follow_redirects=False,
                 )
 
                 status_code = response.status_code
@@ -150,7 +153,7 @@ def token_exchange(
                 res_obj = Res(
                     status=status_code,
                     body=redact_http_response_body(response_body),
-                    headers=response_headers,
+                    headers=redact_http_response_headers(response_headers),
                 )
 
                 # Handle 200 success
@@ -200,6 +203,8 @@ def token_exchange(
                 try:
                     response_data = response.json()
                 except Exception:
+                    response_data = {}
+                if not isinstance(response_data, dict):
                     response_data = {}
 
                 return _handle_error_response(
@@ -609,7 +614,8 @@ def _handle_error_response(
     res_obj: Res,
 ) -> TokenExchangeResult:
     """Handle error responses from token exchange."""
-    error = response_data.get("error", "unknown_error")
+    raw_error = response_data.get("error")
+    error = raw_error if isinstance(raw_error, str) else "unknown_error"
 
     # Handle invalid_subject_token
     if error == "invalid_subject_token":
@@ -783,10 +789,12 @@ async def token_exchange_async(
     async with AsyncHTTPClientContext(http_client) as client:
         while attempt <= max_retries:
             try:
+                # Redirects can forward credentials in the POST body.
                 response = await client.post(
                     token_endpoint,
                     headers=request_headers,
                     json=request_body,
+                    follow_redirects=False,
                 )
 
                 status_code = response.status_code
@@ -801,7 +809,7 @@ async def token_exchange_async(
                 res_obj = Res(
                     status=status_code,
                     body=redact_http_response_body(response_body),
-                    headers=response_headers,
+                    headers=redact_http_response_headers(response_headers),
                 )
 
                 # Handle 200 success
@@ -853,6 +861,8 @@ async def token_exchange_async(
                 try:
                     response_data = response.json()
                 except Exception:
+                    response_data = {}
+                if not isinstance(response_data, dict):
                     response_data = {}
 
                 return _handle_error_response(

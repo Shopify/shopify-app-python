@@ -13,6 +13,7 @@ from ..types import AppConfig, LogWithReq, RequestInput, Res, ResultForReq
 from ..utils import redact_http_log
 from ..utils.encoding import _json_encode_for_js
 from ..utils.headers import _normalize_headers
+from ..utils.shop import _is_valid_shop_name
 
 LINK_HEADER = '<https://cdn.shopify.com>; rel="preconnect", <https://cdn.shopify.com/shopifycloud/app-bridge.js>; rel="preload"; as="script", <https://cdn.shopify.com/shopifycloud/polaris.js>; rel="preload"; as="script"'
 
@@ -33,7 +34,6 @@ def app_home_redirect(
         ResultForReq: Result with ok, shop, log, and response
     """
     client_id = config.get("client_id", "")
-    shop_domain = f"{shop}.myshopify.com"
 
     req = redact_http_log(request)
     # Validate request object
@@ -62,6 +62,21 @@ def app_home_redirect(
             ),
             response=Res(status=500, body="", headers={}),
         )
+
+    # Validate shop is a valid shop name before building headers or returning it
+    if not _is_valid_shop_name(shop):
+        return ResultForReq(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="invalid_shop",
+                detail="Shop was not a valid shop name (e.g., 'shop-name'). Respond 400 Bad Request using the provided response.",
+                req=req,
+            ),
+            response=Res(status=400, body="Bad Request", headers={}),
+        )
+
+    shop_domain = f"{shop}.myshopify.com"
 
     # Validate redirect URL is a relative path starting with /
     if not _is_valid_relative_url(redirect_url):

@@ -7,7 +7,7 @@ This module provides functions to verify Shopify POS UI Extension requests.
 from __future__ import annotations
 
 import jwt
-from jwt.exceptions import PyJWTError
+from jwt.exceptions import InvalidTokenError, PyJWTError
 
 from ..types import (
     AppConfig,
@@ -20,6 +20,7 @@ from ..types import (
 from ..utils import redact_http_log
 from ..utils.headers import _normalize_headers
 from ._admin_issued_id_token import verify_admin_issued_id_token
+from ._id_token_format import is_compact_jws
 
 
 def verify_pos_ui_ext_req(
@@ -99,6 +100,22 @@ def verify_pos_ui_ext_req(
 
     client_id = config.get("client_id", "")
     client_secret = config.get("client_secret", "")
+    # ShopifyApp refuses an empty client secret. Refuse it here too: a request
+    # signed with an empty key must never verify.
+    if not isinstance(client_secret, str) or client_secret == "":
+        return ResultWithExchangeableIdToken(
+            ok=False,
+            shop=None,
+            log=LogWithReq(
+                code="configuration_error",
+                detail="Expected client_secret to be a non-empty string",
+                req=req,
+            ),
+            response=Res(status=500, body="", headers={}),
+            user_id=None,
+            id_token=None,
+            invalid_token_response=None,
+        )
     old_client_secret = config.get("old_client_secret")
 
     # Normalize headers for case-insensitive comparison
@@ -111,7 +128,8 @@ def verify_pos_ui_ext_req(
         # An Origin header with an invalid value is handled as missing.
         if isinstance(origin, str) and origin and origin != url:
             return ResultWithExchangeableIdToken(
-                ok=True,
+                # A preflight carries no ID token, so it is not a verified request
+                ok=False,
                 shop=None,
                 log=LogWithReq(
                     code="options_request",
@@ -179,6 +197,7 @@ def verify_pos_ui_ext_req(
 
     # Try to verify with old secret first (if provided), then new secret
     payload = None
+    matched_secret = None
     verification_error = None
 
     secrets_to_try = []
@@ -188,6 +207,8 @@ def verify_pos_ui_ext_req(
 
     for secret in secrets_to_try:
         try:
+            if not is_compact_jws(id_token):
+                raise InvalidTokenError("ID token is not a compact JWS")
             payload = jwt.decode(
                 id_token,
                 secret,
@@ -197,6 +218,7 @@ def verify_pos_ui_ext_req(
                     "verify_aud": False,
                 },
             )
+            matched_secret = secret
             break  # Successfully decoded
         except (PyJWTError, RecursionError) as e:
             verification_error = e
@@ -281,6 +303,11 @@ def verify_pos_ui_ext_req(
             code="verified",
             detail="POS UI Extension request verified. Proceed with business logic.",
             req=req,
+            secret_used=(
+                "client_secret"
+                if matched_secret == client_secret
+                else "old_client_secret"
+            ),
         ),
         response=Res(
             status=200,
