@@ -1,4 +1,6 @@
 # Verified false positives in the public-repo secret scan.
+repo = "Shopify/shopify-app-python"
+
 [[scan.allow]]
 rule = "secret"
 path = "shopify_app/assertions.py"
