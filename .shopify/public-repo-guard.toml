@@ -1,0 +1,5 @@
+# Verified false positives in the public-repo secret scan.
+[[scan.allow]]
+rule = "secret"
+path = "shopify_app/assertions.py"
+reason = "gitleaks generic-api-key flags a deprecation-warning label constant and a quoted type hint for the ML-DSA-65 key class; the file contains no keys or secrets"
