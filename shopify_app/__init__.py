@@ -44,6 +44,10 @@ from .types import (  # Configuration types; Core types; Token types; Result typ
     TokenExchangeResult,
     User,
 )
+from .utils.openssl import (
+    OpenSSLVersionWarning,
+    _warn_if_openssl_lacks_post_quantum_tls,
+)
 from .verify.admin_ui_ext import verify_admin_ui_ext_req
 from .verify.app_home_req import verify_app_home_req
 from .verify.app_proxy import verify_app_proxy_req
@@ -62,6 +66,8 @@ class ShopifyApp:
         client_id (str): The Shopify app client ID
         client_secret (str): The Shopify app client secret
         old_client_secret (str, optional): Previous client secret for rotation
+        openssl_version_warning (bool, optional): Whether to warn once per
+            process when Python's OpenSSL is older than 3.5 (default: True)
     """
 
     def __init__(
@@ -69,6 +75,7 @@ class ShopifyApp:
         client_id: str,
         client_secret: str,
         old_client_secret: Optional[str] = None,
+        openssl_version_warning: bool = True,
     ):
         if not client_id:
             raise ValueError("client_id is required in ShopifyApp configuration")
@@ -76,11 +83,17 @@ class ShopifyApp:
         if not client_secret:
             raise ValueError("client_secret is required in ShopifyApp configuration")
 
+        if not isinstance(openssl_version_warning, bool):
+            raise TypeError("openssl_version_warning must be a boolean")
+
         self.config: AppConfig = {
             "client_id": client_id,
             "client_secret": client_secret,
             "old_client_secret": old_client_secret,
         }
+
+        if openssl_version_warning:
+            _warn_if_openssl_lacks_post_quantum_tls(stacklevel=3)
 
     def verify_webhook_req(self, request: RequestInput) -> ResultForReq:
         """
@@ -515,4 +528,6 @@ __all__ = [
     "GQLResult",
     # Type aliases
     "AccessMode",
+    # Warnings
+    "OpenSSLVersionWarning",
 ]

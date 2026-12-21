@@ -27,6 +27,11 @@ jobs:
         id: local_version
         run: |
           VERSION=$(python -c "exec(open('shopify_app/_version.py').read()); print(__version__)")
+          PYPROJECT_VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          if [ "$VERSION" != "$PYPROJECT_VERSION" ]; then
+            echo "::error::shopify_app/_version.py says $VERSION but pyproject.toml says $PYPROJECT_VERSION - set both to the same version"
+            exit 1
+          fi
           echo "version=$VERSION" >> $GITHUB_OUTPUT
           echo "Local version: $VERSION"
 
