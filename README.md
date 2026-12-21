@@ -11,6 +11,7 @@ This package encodes the secure, correct way to build a Shopify app. Most of wha
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Requirements](#requirements)
+  - [Post-quantum TLS and OpenSSL](#post-quantum-tls-and-openssl)
 - [Features](#features)
 - [Principles](#principles)
 - [Start here (the green path)](#start-here-the-green-path)
@@ -54,13 +55,57 @@ optional signing support as well:
 pip install --upgrade "shopifyapp[assertions]"
 ```
 
+To sign with ML-DSA-65, the post-quantum algorithm, install the
+`assertions-pq` extra instead:
+
+```bash
+pip install --upgrade "shopifyapp[assertions-pq]"
+```
+
 ## Requirements
 
 - Python >= 3.8
+- For post-quantum TLS to Shopify, Python linked with OpenSSL 3.5 or newer (see [Post-quantum TLS and OpenSSL](#post-quantum-tls-and-openssl))
 - httpx for making HTTP requests
 - pyjwt for JWT token handling
 - The `assertions` extra adds pyjwt's cryptography backend. It is only needed
   for `create_client_assertion`; every other feature works without it.
+- ML-DSA-65 client assertions need Python 3.9.2 or later and cryptography 48
+  or later, the first release whose wheels sign with ML-DSA-65. The
+  `assertions-pq` extra installs it there. The `assertions` extra sets no
+  cryptography version. On Python 3.8, sign with RS256.
+
+### Post-quantum TLS and OpenSSL
+
+This package sends HTTPS requests to Shopify with `httpx`, which uses Python's standard `ssl` module and the system TLS library it links. The package does not configure TLS groups by hand, so OpenSSL's defaults apply:
+
+- With OpenSSL 3.5 or newer, the TLS handshake offers the post-quantum hybrid key exchange `X25519MLKEM768`. Shopify's endpoints accept it.
+- With an older OpenSSL, the handshake offers only classical key exchange, such as `X25519`. A future quantum computer can decrypt it, including traffic recorded today.
+
+To check which OpenSSL version your Python runtime uses:
+
+```bash
+python3 -c 'import ssl; print(ssl.OPENSSL_VERSION)'
+```
+
+When Python uses OpenSSL older than 3.5, initializing `ShopifyApp` emits an `OpenSSLVersionWarning` once per process. The package continues to work with the older OpenSSL. To fix it, use a Python linked with OpenSSL 3.5 or newer.
+
+To silence the warning, pass `openssl_version_warning=False` to `ShopifyApp` or filter `shopify_app.OpenSSLVersionWarning` with Python's standard `warnings` module:
+
+```python
+import warnings
+from shopify_app import OpenSSLVersionWarning, ShopifyApp
+
+# Option 1: silence on initialization
+shopify = ShopifyApp(
+    client_id=os.getenv("SHOPIFY_API_KEY"),
+    client_secret=os.getenv("SHOPIFY_API_SECRET"),
+    openssl_version_warning=False,
+)
+
+# Option 2: silence with Python's warnings filter
+warnings.filterwarnings("ignore", category=OpenSSLVersionWarning)
+```
 
 ## Features
 
@@ -85,7 +130,7 @@ Exchange:
 
 Signing:
 
-- `create_client_assertion`: Create one signed JWT to authenticate a client credentials request. Standalone; needs the `assertions` extra.
+- `create_client_assertion`: Create one signed JWT (ML-DSA-65 or RS256) to authenticate a client credentials request. Standalone; needs the `assertions` extra, or the `assertions-pq` extra for ML-DSA-65.
 
 GraphQL:
 
@@ -951,12 +996,77 @@ result = shopify.exchange_using_client_credentials(
 
 `create_client_assertion` is standalone: it needs no `ShopifyApp` instance,
 client secret, ID token or network access. It accepts only an already-loaded
-RSA private key of at least 2048 bits (`RS256`) or an EC private key on the
-P-256 curve (`ES256`). PEM strings, JWKs, file paths, passphrases, shared
-secrets, public keys and signer callbacks are rejected. Invalid input raises
-`ClientAssertionArgumentError`, a missing `assertions` extra raises
-`ClientAssertionSigningUnavailableError`, and a crypto-library failure raises
-`ClientAssertionSigningError`. No failure makes an HTTP request.
+native private key, and it selects the algorithm from the key:
+
+| Key | Algorithm | Use it for |
+| --- | --- | --- |
+| `mldsa.MLDSA65PrivateKey` | `ML-DSA-65` | New keys. Post-quantum. Needs Python 3.9.2 or later. |
+| `rsa.RSAPrivateKey`, 3072 bits or more | `RS256` | New keys, when your runtime cannot sign with ML-DSA-65. |
+| `rsa.RSAPrivateKey`, 2048 bits or more | `RS256` | Only keys that you registered before Shopify required 3072 bits. |
+| `ec.EllipticCurvePrivateKey` on P-256 | `ES256` | Only keys that you already registered. Do not register a new EC key. |
+
+ML-DSA-44 and ML-DSA-87 keys, other curves, PEM strings, JWKs, file paths,
+passphrases, shared secrets, public keys and signer callbacks are rejected.
+Invalid input raises `ClientAssertionArgumentError`, a missing `assertions`
+extra raises `ClientAssertionSigningUnavailableError`, and a crypto-library
+failure raises `ClientAssertionSigningError`. No failure makes an HTTP
+request, and no failure signs with another algorithm.
+
+To make an ML-DSA-65 key, and the public key that you register for it as a
+JWK with a `kid` (install the `assertions-pq` extra first):
+
+```python
+import base64
+import json
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import mldsa
+
+private_key = mldsa.MLDSA65PrivateKey.generate()
+pem = private_key.private_bytes(
+    serialization.Encoding.PEM,
+    serialization.PrivateFormat.PKCS8,
+    serialization.NoEncryption(),
+)  # Store this in your secret manager, never in code or logs.
+
+public_jwk = {
+    "kty": "AKP",
+    "alg": "ML-DSA-65",
+    "kid": "the-registered-key-id",
+    "pub": base64.urlsafe_b64encode(private_key.public_key().public_bytes_raw())
+    .rstrip(b"=")
+    .decode("ascii"),
+}
+print(json.dumps(public_jwk))  # Register this public key for the app.
+```
+
+Signing with `ES256` or with an RSA key shorter than 3072 bits (2048 to 3071
+bits) is deprecated: Shopify blocks registering new keys of those kinds, while
+existing registered keys keep working. `create_client_assertion` continues to
+return a valid signed JWT for them and emits
+`shopify_app.assertions.ClientAssertionDeprecationWarning` (a `UserWarning`
+subclass) once per process per deprecated key kind, pointing you to rotate to
+`ML-DSA-65` or an RSA key of at least 3072 bits. `ML-DSA-65` keys and RSA keys
+of 3072 bits or more emit no warning.
+
+To silence the warning while you plan a key rotation, filter
+`ClientAssertionDeprecationWarning` with Python's standard `warnings` module:
+
+```python
+import warnings
+from shopify_app.assertions import ClientAssertionDeprecationWarning
+
+warnings.filterwarnings("ignore", category=ClientAssertionDeprecationWarning)
+```
+
+Or filter by message prefix with `PYTHONWARNINGS` (Python evaluates
+`PYTHONWARNINGS` at startup before third-party modules such as
+`shopify_app.assertions` can be imported, so passing the class path prints
+`Invalid -W option ignored`):
+
+```bash
+PYTHONWARNINGS="ignore:Signing Shopify client assertions"
+```
 
 Load the key once, for example with `cryptography`'s
 `serialization.load_pem_private_key`, and pass the key object, never the key

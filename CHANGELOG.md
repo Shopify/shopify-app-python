@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0]
+
+- `create_client_assertion` signs with an ML-DSA-65 private key (`cryptography`'s `mldsa.MLDSA65PrivateKey`) as `ML-DSA-65`, the post-quantum algorithm that Shopify verifies. Use it for new keys. It needs Python 3.9.2 or later. ML-DSA-44 and ML-DSA-87 keys raise `ClientAssertionArgumentError`.
+- Add the optional `assertions-pq` extra for ML-DSA-65: `pip install "shopifyapp[assertions-pq]"`. It installs what the `assertions` extra installs and, on Python 3.9.2 or later, `cryptography` 48 or later, the first release whose wheels sign with ML-DSA-65. The `assertions` extra does not change.
+- RS256 keys and ES256 keys keep working. For a new key that cannot be ML-DSA-65, use an RSA key of 3072 bits or more.
+- Emit `shopify_app.OpenSSLVersionWarning` once per process when `ShopifyApp` is initialized on a Python runtime linked with OpenSSL older than 3.5. With an older OpenSSL, TLS connections to Shopify do not offer post-quantum key exchange (`X25519MLKEM768`). The package continues to work. To silence the warning, pass `openssl_version_warning=False` to `ShopifyApp` or filter `shopify_app.OpenSSLVersionWarning`. See [Post-quantum TLS and OpenSSL](README.md#post-quantum-tls-and-openssl).
+- Emit `shopify_app.assertions.ClientAssertionDeprecationWarning` (a `UserWarning` subclass) once per process per deprecated key kind when `create_client_assertion` signs with an `ES256` (EC P-256) key or an RSA key shorter than 3072 bits (2048 to 3071 bits). Signing stays non-breaking and returns the same valid JWT while pointing developers to rotate to `ML-DSA-65` or an RSA key of at least 3072 bits. `ML-DSA-65` keys and RSA keys of 3072 bits or more emit no warning. To silence the warning, filter `shopify_app.assertions.ClientAssertionDeprecationWarning` with Python's `warnings` module.
+
 ## [1.2.0]
 
 ### Minor Changes

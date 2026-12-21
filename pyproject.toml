@@ -4,7 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "shopifyapp"
-dynamic = ["version"]
+# Keep in sync with shopify_app/_version.py. World's Nix build reads the version from here.
+version = "1.3.0"
 description = "Package for building Shopify applications. Authored and maintained by Shopify."
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -38,14 +39,20 @@ dependencies = [
 assertions = [
     "pyjwt[crypto]>=2.8.0",
 ]
+# The assertions extra, plus cryptography 48, the first release whose wheels
+# sign with ML-DSA-65. cryptography 48 needs Python 3.9.2 or later; on older
+# Pythons this extra installs what the assertions extra installs, which signs
+# RS256 and ES256. The floor is in its own extra so that an app that signs
+# RS256 or ES256 with the assertions extra keeps its cryptography version.
+assertions-pq = [
+    "pyjwt[crypto]>=2.8.0",
+    "cryptography>=48.0.0; python_full_version >= '3.9.2'",
+]
 
 [project.urls]
 homepage = "https://github.com/Shopify/shopify-app-python/"
 issues = "https://community.shopify.dev/c/shopify-cli-libraries/14"
 changelog = "https://github.com/Shopify/shopify-app-python/blob/main/CHANGELOG.md"
-
-[tool.hatch.version]
-path = "shopify_app/_version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["shopify_app"]
